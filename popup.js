@@ -1,38 +1,78 @@
-let globalMasterKey = "";
-const verifierPlaintext = "success";
+import * as api from "./api.js"
+import { normalizeUsername, deriveMasterKey, deriveLoginHash, encryptRecord, decryptRecord, exportKey, importKey } from "./crypto.js"
 
-document.addEventListener("DOMContentLoaded", () => {
-    // Check if account already exists
-    chrome.storage.local.get("username", (data) => {
-        if (data.username) {
-            showLoginScreen()
-        } else {
-            showSignupScreen()
-        }
-    })
+const app = document.getElementById("app")
+
+// Lives only as long as the popup is open; a copy is kept in chrome.storage.session
+// so reopening the popup doesn't ask for the master password again.
+let masterKey = null
+
+document.addEventListener("DOMContentLoaded", async () => {
+    const { token, masterKeyJwk } = await chrome.storage.session.get(["token", "masterKeyJwk"])
+    if (token && masterKeyJwk) {
+        masterKey = await importKey(masterKeyJwk)
+        showHomeScreen()
+    } else {
+        showLoginScreen()
+    }
 })
 
-function showSignupScreen() {
-    console.log("showSignupScreen called!") // add this
-    const btn = document.getElementById("signupBtn")
-    console.log("button found:", btn) // add this
-    btn.addEventListener("click", handleSignup)
+function setMessage(text) {
+    document.getElementById("message").textContent = text
+}
+
+// Shared error handling for every API call.
+async function handleError(err) {
+    if (err instanceof api.SessionExpiredError) {
+        await chrome.storage.session.clear()
+        showLoginScreen()
+    } else if (err instanceof api.ConflictError) {
+        setMessage("Error: This credential was changed on another device. Refresh and try again.")
+    } else {
+        setMessage(err.message)
+    }
 }
 
 function showLoginScreen() {
-    // swap the signup form for a login form
-    document.body.innerHTML = `
+    app.innerHTML = `
     <h2>Welcome Back</h2>
+    <input type="text" id="username" placeholder="Username" />
     <input type="password" id="masterPassword" placeholder="Master Password" />
     <button id="loginBtn">Unlock</button>
+    <button id="toSignup">Create account</button>
     <p id="message"></p>
   `
     document.getElementById("loginBtn").addEventListener("click", handleLogin)
+    document.getElementById("toSignup").addEventListener("click", showSignupScreen)
+}
+
+function showSignupScreen() {
+    app.innerHTML = `
+    <h2>Create Account</h2>
+
+    <p>Your master password must:</p>
+    <ul>
+        <li>Be 8-20 characters long</li>
+        <li>Contain both uppercase and lowercase letters</li>
+        <li>Contain at least one digit (0-9)</li>
+        <li>Contain at least one symbol (non-alphanumeric)</li>
+    </ul>
+
+    <input type="text" id="username" placeholder="Username" />
+    <input type="password" id="masterPassword" placeholder="Master Password" />
+    <input type="password" id="confirmPassword" placeholder="Confirm Password" />
+    <button id="signupBtn">Create Account</button>
+    <button id="toLogin">I already have an account</button>
+    <p id="message"></p>
+  `
+    document.getElementById("signupBtn").addEventListener("click", handleSignup)
+    document.getElementById("toLogin").addEventListener("click", showLoginScreen)
 }
 
 function showHomeScreen() {
-    document.body.innerHTML = `
+    app.innerHTML = `
     <button id="viewSavedCreds">View Saved Credentials</button>
+    <button id="logoutBtn">Log out</button>
     <hr>
     <input type="text" id="accountName" placeholder="Site Name" />
     <input type="text" id="username" placeholder="Site Username" />
@@ -41,6 +81,7 @@ function showHomeScreen() {
     <p id="message"></p> `
     document.getElementById("addCredBtn").addEventListener("click", addCredentials)
     document.getElementById("viewSavedCreds").addEventListener("click", viewSavedCredentials)
+    document.getElementById("logoutBtn").addEventListener("click", handleLogout)
 }
 
 function validateMasterPassword(password) {
@@ -62,242 +103,201 @@ function validateMasterPassword(password) {
     return null
 }
 
-async function handleSignup() {
-    console.log("handleSignup called!")
+// Signup and login do the same client-side work and differ only in which endpoint receives the loginHash.
+async function authenticate(apiCall, username, masterPassword) {
+    masterKey = await deriveMasterKey(masterPassword, username)
+    const loginHash = await deriveLoginHash(masterKey, masterPassword)
+    const { token } = await apiCall(normalizeUsername(username), loginHash)
+    await chrome.storage.session.set({ token, masterKeyJwk: await exportKey(masterKey) })
+    showHomeScreen()
+}
 
+async function handleSignup() {
     const username = document.getElementById("username").value
     const masterPassword = document.getElementById("masterPassword").value
     const confirmPassword = document.getElementById("confirmPassword").value
 
-    // Basic validation
-    if (!username || !masterPassword) {
-        document.getElementById("message").textContent = "Please fill in all fields"
+    if (!username.trim() || !masterPassword) {
+        setMessage("Please fill in all fields")
         return
     }
 
     if (masterPassword !== confirmPassword) {
-        document.getElementById("message").textContent = "Passwords don't match"
+        setMessage("Passwords don't match")
         return
     }
 
-    const passwordError = false //validateMasterPassword(masterPassword)
+    const passwordError = validateMasterPassword(masterPassword)
     if (passwordError) {
-        document.getElementById("message").textContent = passwordError + " Please try again."
+        setMessage(passwordError + " Please try again.")
         document.getElementById("masterPassword").value = ""
         document.getElementById("confirmPassword").value = ""
         return
     }
 
-    document.getElementById("message").textContent = "Account created!"
-
-    const salt = new Uint8Array(16)
-    crypto.getRandomValues(salt)
-    const saltedMasterKey = await generateKey(masterPassword, salt)
-
-    globalMasterKey = saltedMasterKey;
-
-    const verifierIV = crypto.getRandomValues(new Uint8Array(12));
-    const verifierEncrypted = await encryptVerifier(saltedMasterKey, verifierIV)
-
-    chrome.storage.local.set({
-        username: username,
-        verifierEncrypted: verifierEncrypted,
-        verifierIV: Array.from(verifierIV),
-        salt: Array.from(salt)
-    }, () => {
-        console.log("Saved to storage!")
-        document.getElementById("message").textContent = "Account created!"
-    })
-
-
-}
-
-async function generateKey(masterPassword, salt) {
-    const enc = new TextEncoder()
-    const keyMaterial = await crypto.subtle.importKey(
-        "raw", 
-        enc.encode(masterPassword), 
-        "PBKDF2", 
-        false, 
-        ["deriveBits", "deriveKey"]
-    )
-    
-    const masterKey = await crypto.subtle.deriveKey(
-        {
-            name: "PBKDF2",
-            hash: "SHA-256",
-            salt: salt,
-            iterations: 100000,
-        }, 
-        keyMaterial, 
-        { "name": "AES-GCM", "length": 256 },
-        true,
-        ["encrypt", "decrypt"]   
-    )
-
-    return masterKey //await crypto.subtle.exportKey("jwk", masterKey)
-
-}
-
-async function encryptVerifier(masterKey, verifierIV){
-    const enc = new TextEncoder()
-    
-    const verifierEncoded = enc.encode(verifierPlaintext)
-    const verifierEncrypted = await crypto.subtle.encrypt({name: "AES-GCM", iv: verifierIV}, masterKey, verifierEncoded)
-
-    return Array.from(new Uint8Array(verifierEncrypted))
+    try {
+        await authenticate(api.signup, username, masterPassword)
+    } catch (err) {
+        handleError(err)
+    }
 }
 
 async function handleLogin() {
-    console.log("handleLogin called!")
-
+    const username = document.getElementById("username").value
     const masterPassword = document.getElementById("masterPassword").value
 
-    if (!masterPassword) {
-        document.getElementById("message").textContent = "Please enter your password"
+    if (!username.trim() || !masterPassword) {
+        setMessage("Please fill in all fields")
         return
     }
 
-    // Retrieve stored credentials
-    chrome.storage.local.get(["username", "verifierEncrypted", "verifierIV", "salt"], async (data) => {
-        const passwordAttempt = await generateKey(masterPassword, new Uint8Array(data.salt))
-        const verifierAttempt = await encryptVerifier(passwordAttempt, new Uint8Array(data.verifierIV))
+    try {
+        await authenticate(api.login, username, masterPassword)
+    } catch (err) {
+        handleError(err)
+    }
+}
 
-        if (JSON.stringify(verifierAttempt) === JSON.stringify(data.verifierEncrypted)) {
-            console.log("Login successful!")
-            document.getElementById("message").textContent = "Welcome back, " + data.username + "!"
-            showHomeScreen()
-            globalMasterKey = passwordAttempt
-        } else {
-            console.log("Wrong password!")
-            document.getElementById("message").textContent = "Incorrect password"
-        }
-    })
+async function handleLogout() {
+    try {
+        await api.logout()
+    } catch {
+        // Even if the server can't be reached, we still drop the local session below.
+    }
+    await chrome.storage.session.clear()
+    masterKey = null
+    showLoginScreen()
 }
 
 async function addCredentials() {
-    const accountName = document.getElementById("accountName").value
+    const site = document.getElementById("accountName").value
     const username = document.getElementById("username").value
     const password = document.getElementById("password").value
 
-    if (!accountName || !username || !password) {
-        document.getElementById("message").textContent = "Please fill in all fields"
+    if (!site || !username || !password) {
+        setMessage("Please fill in all fields")
         return
     }
 
-    chrome.storage.local.get("vault", async (data) => {
-        const existing = data.vault || []
-
-        // encrypt password and username
-        const {username: encryptedUsername, usernameIV, password: encryptedPassword, passwordIV} = await encryptCredentials(username, password)
-
-        const newCredentials = { site: accountName, username: encryptedUsername, usernameIV, password: encryptedPassword, passwordIV }
-        existing.push(newCredentials)
-
-        chrome.storage.local.set({ vault: existing }, () => {
-            document.getElementById("message").textContent = "Credentials saved!"
-            document.getElementById("accountName").value = ""
-            document.getElementById("username").value = ""
-            document.getElementById("password").value = ""
-        })
-    })
-}
-
-async function encryptCredentials(accountUsername, accountPassword) {
-    const enc = new TextEncoder()
-    
-    const usernameEncoded = enc.encode(accountUsername)
-    const usernameIV = crypto.getRandomValues(new Uint8Array(12));
-    const usernameEncrypted = await crypto.subtle.encrypt({name: "AES-GCM", iv: usernameIV}, globalMasterKey, usernameEncoded)
-
-    const passwordEncoded = enc.encode(accountPassword)
-    const passwordIV = crypto.getRandomValues(new Uint8Array(12));
-    const passwordEncrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv: passwordIV }, globalMasterKey, passwordEncoded)
-
-    return {
-        username: Array.from(new Uint8Array(usernameEncrypted)),
-        usernameIV: Array.from(new Uint8Array(usernameIV)),
-        password: Array.from(new Uint8Array(passwordEncrypted)),
-        passwordIV: Array.from(new Uint8Array(passwordIV)),
+    try {
+        await api.createCredential(await encryptRecord(masterKey, { site, username, password }))
+        setMessage("Credentials saved!")
+        document.getElementById("accountName").value = ""
+        document.getElementById("username").value = ""
+        document.getElementById("password").value = ""
+    } catch (err) {
+        handleError(err)
     }
 }
 
-async function decryptCredentials(cred){
-    const dec = new TextDecoder()
-
-    const usernameDecrypted = await crypto.subtle.decrypt(
-        {name: "AES-GCM", iv: new Uint8Array(cred.usernameIV)}, 
-        globalMasterKey, 
-        new Uint8Array(cred.username)
-    )
-
-    const passwordDecrypted = await crypto.subtle.decrypt(
-        {name: "AES-GCM", iv: new Uint8Array(cred.passwordIV)},
-        globalMasterKey,
-        new Uint8Array(cred.password)
-    )
-
-    return {
-        username: dec.decode(usernameDecrypted),
-        password: dec.decode(passwordDecrypted)
-    }
-}
-
-async function viewSavedCredentials(){
-    document.body.innerHTML = `
+// Fetches the whole vault fresh from the server each time and decrypts it here.
+async function viewSavedCredentials() {
+    app.innerHTML = `
     <h3>All Saved Credentials</h3>
     <div id="credList"></div>
+    <p id="message"></p>
     <button id="back">Back</button>
-    
   `
     document.getElementById("back").addEventListener("click", showHomeScreen)
 
     const credList = document.getElementById("credList")
 
-    chrome.storage.local.get("vault", async (data) => {
-        const existing = data.vault || []
+    try {
+        const vault = await api.fetchVault()
 
-        if(existing.length === 0){
-            credList.innerHTML = '<li>No saved credentials</li>'
+        if (vault.length === 0) {
+            credList.textContent = "No saved credentials"
             return
         }
-        
-        for(const cred of existing){
-            const {username, password} = await decryptCredentials(cred)
-            credList.appendChild(formatCredential(cred.site, username, password))
-        }
 
-    })
+        for (const item of vault) {
+            const record = await decryptRecord(masterKey, item.blob)
+            credList.appendChild(formatCredential(item, record))
+        }
+    } catch (err) {
+        handleError(err)
+    }
 }
 
-function formatCredential(account, username, password){
+// item is {id, blob, version} from the server; record is the decrypted {site, username, password}.
+function formatCredential(item, record) {
     const cred = document.createElement("div")
 
     const accountDiv = document.createElement("b")
-    accountDiv.textContent = account
+    accountDiv.textContent = record.site
     cred.appendChild(accountDiv)
 
     const usernameDiv = document.createElement("div")
-    usernameDiv.textContent = "Username: " + username
+    usernameDiv.textContent = "Username: " + record.username
     cred.appendChild(usernameDiv)
 
     const passwordDiv = document.createElement("div")
-    passwordDiv.textContent = "Password: " + "*".repeat(password.length)
+    passwordDiv.textContent = "Password: " + "*".repeat(record.password.length)
 
-    const button = document.createElement("button")
-    button.textContent = "Show"
+    const showButton = document.createElement("button")
+    showButton.textContent = "Show"
     let show = false
-    button.addEventListener("click", () => {
+    showButton.addEventListener("click", () => {
         show = !show
-        passwordDiv.textContent = show ? "Password: " + password : "Password: " + "*".repeat(password.length)
-        button.textContent = show ? "Hide" : "Show"
+        passwordDiv.textContent = show ? "Password: " + record.password : "Password: " + "*".repeat(record.password.length)
+        showButton.textContent = show ? "Hide" : "Show"
     })
 
     const passwordRow = document.createElement("div")
-    passwordRow.append(passwordDiv, " ", button)
+    passwordRow.append(passwordDiv, " ", showButton)
     cred.appendChild(passwordRow)
 
-    cred.appendChild(document.createElement("hr"))
+    const editButton = document.createElement("button")
+    editButton.textContent = "Edit"
+    editButton.addEventListener("click", () => cred.replaceWith(formatEditForm(item, record)))
+
+    const deleteButton = document.createElement("button")
+    deleteButton.textContent = "Delete"
+    deleteButton.addEventListener("click", async () => {
+        try {
+            await api.deleteCredential(item.id, item.version)
+            viewSavedCredentials()
+        } catch (err) {
+            handleError(err)
+        }
+    })
+
+    cred.append(editButton, " ", deleteButton, document.createElement("hr"))
 
     return cred
+}
+
+function formatEditForm(item, record) {
+    const form = document.createElement("div")
+
+    const site = document.createElement("input")
+    site.value = record.site
+    const username = document.createElement("input")
+    username.value = record.username
+    const password = document.createElement("input")
+    password.value = record.password
+
+    const save = document.createElement("button")
+    save.textContent = "Save"
+    save.addEventListener("click", async () => {
+        if (!site.value || !username.value || !password.value) {
+            setMessage("Please fill in all fields")
+            return
+        }
+        try {
+            // Send the version we last saw; the server rejects it if someone else changed the row since.
+            const blob = await encryptRecord(masterKey, { site: site.value, username: username.value, password: password.value })
+            await api.updateCredential(item.id, blob, item.version)
+            viewSavedCredentials()
+        } catch (err) {
+            handleError(err)
+        }
+    })
+
+    const cancel = document.createElement("button")
+    cancel.textContent = "Cancel"
+    cancel.addEventListener("click", viewSavedCredentials)
+
+    form.append(site, username, password, save, " ", cancel, document.createElement("hr"))
+    return form
 }
