@@ -1,28 +1,31 @@
 # passwordmanager-remote-skeleton
 
-A Chrome (Manifest V3) password manager with a small Node/Express/SQLite
-backend, so a vault can be created, unlocked and synced across devices.
+This version of the password manager has a small Node/Express/SQLite
+backend, allowing your password vault to be synced across multiple devices.
 
-Everything works except the cryptography. **Your job is to implement the four
-TODO functions in [crypto.js](crypto.js):**
+On the client side, popup.js calls functions from api.js to make requests to the remote server, implemented in server/server.js.
+
+On the server side, credentials are served or updated based on the client's requests. Note that the server is SQLite and thus stores its data locally on your device. 
+
+Currently, everything is implemented except the cryptography. Your job is to implement the four TODO functions in crypto.js: 
 
 | Function | What it does |
 |---|---|
 | `deriveMasterKey` | Turns the master password into an AES-GCM key |
-| `deriveLoginHash` | Derives the value sent to the server instead of the password |
+| `deriveLoginHash` | Derives the value sent to the server on log-in |
 | `encryptRecord` | Encrypts one credential record |
-| `decryptRecord` | Decrypts it again |
+| `decryptRecord` | Decrypts one credential record |
 
-The comments above each function give the exact parameters. You don't get to
-choose them, because the server and every other device must compute the same
-values. Do not change any other file.
+Do not change any other file.
 
 ## Running the server
 
 1. `cd server && npm install && npm start` (listens on `http://localhost:3000`).
-2. Delete `server/vault.db` to reset all accounts and credentials.
+2. Note: all accounts and credentials will be stored locally, in `server/vault.db`. You can delete it to reset all accounts and credentials.
 
 ## Running the extension
+
+Note that the server must be running for the extension to grant access to your vault.
 
 1. Open Chrome and go to `chrome://extensions`.
 2. Enable **Developer mode** (top-right toggle).
@@ -30,9 +33,11 @@ values. Do not change any other file.
    containing `manifest.json`).
 4. Open the extension from the toolbar to use it.
 5. After editing any file, click the refresh icon on the extension's card in
-   `chrome://extensions` to pick up changes.
+   `chrome://extensions` to see your changes.
 
 ## Checking your work
+
+To manually check your work, you can simulate two devices by loading the extension in two different Chrome profiles, then logging into the same account from each:
 
 1. Create an account, add a credential, and view it. This exercises all four
    functions.

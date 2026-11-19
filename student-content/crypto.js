@@ -1,15 +1,7 @@
-// All the cryptography for the password manager lives in this file.
-// Implement the four functions marked TODO. Use only the browser's built-in
-// WebCrypto API (`crypto.subtle`), no libraries.
-//
-// The parameters below are fixed, not up to you: the server and every other
-// device must compute exactly the same values, or logging in on a second
-// device will fail.
-
 const enc = new TextEncoder()
 const dec = new TextDecoder()
 
-// The username is the PBKDF2 salt, so "Alice " and "alice" must give the same key.
+// The username is the PBKDF2 salt, so the usernames "Alice " and "alice" must give the same key.
 export function normalizeUsername(username) {
     return username.trim().toLowerCase()
 }
@@ -21,21 +13,18 @@ export function normalizeUsername(username) {
 //
 // Parameters:
 //   - KDF:        PBKDF2 with SHA-256, 100,000 iterations
-//   - Salt:       the NORMALIZED username (as bytes). Not a random salt.
+//   - Salt:       instead of a random salt, we use the normalized username
 //   - Key type:   AES-GCM, 256 bits
 //   - The key must be extractable (deriveLoginHash and exportKey both need
 //     to read its raw bytes).
 //
 // Steps: import the password as raw PBKDF2 key material, then derive the key.
 // WebCrypto calls: crypto.subtle.importKey, crypto.subtle.deriveKey
-//
-// Think about: why is it OK for the salt to be predictable here? What does
-// a salt actually protect against? What would a random salt break?
 export async function deriveMasterKey(password, username) {
     throw new Error("TODO: implement deriveMasterKey")
 }
 
-// TODO: derive the value that is sent to the server instead of the password.
+// TODO: derive the value that is sent to the server on log-in attempt.
 //
 // Input:   masterKey (CryptoKey from deriveMasterKey), password (string)
 // Output:  Promise<string>, 32 bytes, base64-encoded (use toBase64 below)
@@ -50,10 +39,6 @@ export async function deriveMasterKey(password, username) {
 // material, then derive bits.
 // WebCrypto calls: crypto.subtle.exportKey, crypto.subtle.importKey,
 // crypto.subtle.deriveBits
-//
-// Think about: the server stores a hash of this value, so it must never be
-// able to recover the master key from it. Why does that hold? Why is
-// 1 iteration enough here when deriveMasterKey needs 100,000?
 export async function deriveLoginHash(masterKey, password) {
     throw new Error("TODO: implement deriveLoginHash")
 }
@@ -66,14 +51,11 @@ export async function deriveLoginHash(masterKey, password) {
 // Format:
 //   - Plaintext: JSON.stringify(record) as bytes. The site name is inside the
 //     record, so it is encrypted too.
-//   - Cipher:    AES-GCM, with a fresh random 12-byte IV for EVERY call
+//   - Cipher:    AES-GCM, with a fresh random 12-byte IV for every call
 //   - Output:    IV followed by ciphertext (the auth tag is already appended to
 //     the ciphertext by WebCrypto), as one byte array, base64-encoded
 //
 // WebCrypto calls: crypto.getRandomValues, crypto.subtle.encrypt
-//
-// Think about: what goes wrong if the same IV is used twice with the same
-// key? Why is it fine to store the IV next to the ciphertext?
 export async function encryptRecord(masterKey, record) {
     throw new Error("TODO: implement encryptRecord")
 }
@@ -86,9 +68,6 @@ export async function encryptRecord(masterKey, record) {
 // Steps: base64-decode (use fromBase64 below), split off the first 12 bytes
 // as the IV, decrypt the rest, decode the bytes to a string, JSON.parse it.
 // WebCrypto call: crypto.subtle.decrypt
-//
-// Think about: what happens if the key is wrong, or one byte of the blob was
-// changed? Should you catch that error here, or let it propagate? Why?
 export async function decryptRecord(masterKey, blobBase64) {
     throw new Error("TODO: implement decryptRecord")
 }
